@@ -35,6 +35,7 @@ There is no test suite. Validate changes by running `config/smoke.json` and chec
 uv sync                                                     # once: .venv from pyproject.toml/uv.lock
 uv run scripts/json2csv.py results.json -o results.csv      # stdlib only
 uv run scripts/plot.py results.json -o plots                # needs matplotlib + numpy (-o is a directory)
+uv run scripts/compare.py base.json new.json -o cmp.html   # stdlib only; dark-mode HTML diff, geomean speedups
 ```
 
 ## Architecture

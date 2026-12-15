@@ -70,9 +70,12 @@ Post-process result files with the scripts in [scripts/](scripts/) (Python 3; `p
 uv sync                                              # once: create .venv with matplotlib + numpy
 uv run scripts/plot.py results.json -o plots         # -o is a directory (default: <input_dir>/per_op)
 uv run scripts/json2csv.py results.json -o results.csv   # CSV (stdlib only; default: stdout)
+uv run scripts/compare.py base.json new.json -o cmp.html  # HTML A/B report (stdlib only)
 ```
 
 `plot.py` writes one horizontal bar chart per operator into the output directory (one bar per fully-resolved config, sorted by runtime and coloured by dtype). Add `--per-image` to normalize runtime by batch, or `--linear` for a linear x-axis.
+
+`compare.py` matches cases across a baseline and a candidate result file by their decoded name and writes a self-contained dark-mode HTML report: overall and per-backend geomean speedup (baseline time ÷ candidate time), a speedup histogram, geomean breakdowns by backend/dtype/layout/batch/size and by op, the biggest regressions/improvements, a filterable table of every case, and a side-by-side diff of run metadata. `--threshold` (default 5%) sets the change treated as noise; `--base-label`/`--new-label` rename the two sides.
 
 ## Operators
 
