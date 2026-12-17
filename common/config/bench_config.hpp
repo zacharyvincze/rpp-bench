@@ -42,10 +42,15 @@ struct OpSpec {
 struct BenchConfig {
     std::vector<OpSpec> ops;
     // Optional global knobs applied to every registered benchmark.
-    double minTimeSec = 0.0;  // 0 => use Google Benchmark default
-    int iterations = 0;       // 0 => unset; fixed iteration count (excludes minTimeSec)
-    int repetitions = 0;      // 0 => use Google Benchmark default
-    int warmupIterations = 0; // 0 => none; untimed iterations run once per case first
+    bool hipEventTiming = false;
+    int hipBufferSets = 1;
+    double hipPreheatSec = 0.0;
+    double warmupSec = 0.0;
+    bool independentRepetitions = false;
+    double minTimeSec = 0.0;     // 0 => use Google Benchmark default
+    int iterations = 0;          // 0 => unset; fixed iteration count (excludes minTimeSec)
+    int repetitions = 0;         // 0 => use Google Benchmark default
+    int warmupIterations = 0;    // 0 => none; untimed iterations run once per case first
 };
 
 /**

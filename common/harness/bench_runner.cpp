@@ -6,8 +6,11 @@
 #include "harness/bench_registry.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 #if RPP_BENCH_HIP
@@ -37,6 +40,8 @@ struct CaseResources {
     int caseId = -1;     // which registered case currently owns these
     bool ready = false;  // successfully built
     bool failed = false; // build failed; skip without retrying every re-invoke
+    int warmupWindows = 0;
+    bool converged = false;
     bool warmed = false; // warmup already run for this case
     std::string error;
 
@@ -46,6 +51,41 @@ struct CaseResources {
     rppHandle_t handle = nullptr;
 #if RPP_BENCH_HIP
     hipStream_t hipStream = nullptr;
+    hipEvent_t begin = nullptr, end = nullptr;
+    double eventMs = 0;
+    std::vector<std::vector<void *>> spare;
+    size_t next = 0;
+
+    /** @brief Allocate independent data buffers while sharing descriptors and parameters. */
+    void prepareDiagnostics(const BenchConfig &cfg) {
+        if (cfg.hipEventTiming &&
+            (hipEventCreate(&begin) != hipSuccess || hipEventCreate(&end) != hipSuccess))
+            throw std::runtime_error("HIP event creation failed");
+        next = 0;
+        for (int i = 1; i < cfg.hipBufferSets; ++i) {
+            auto &slot = spare.emplace_back();
+            slot.reserve(srcs.size() + dsts.size());
+            for (const auto &src : srcs) {
+                slot.push_back(bench_device_alloc(src.sizeBytes, true));
+                if (hipMemcpy(slot.back(), src.data, src.sizeBytes, hipMemcpyDeviceToDevice) !=
+                    hipSuccess)
+                    throw std::runtime_error("HIP input replication failed");
+            }
+            for (const auto &dst : dsts)
+                slot.push_back(bench_device_alloc(dst.sizeBytes, true));
+        }
+    }
+
+    /** @brief Swap ownership so every allocation is freed exactly once at teardown. */
+    void rotate() {
+        auto &slot = spare[next];
+        size_t i = 0;
+        for (auto &src : srcs)
+            std::swap(src.data, slot[i++]);
+        for (auto &dst : dsts)
+            std::swap(dst.data, slot[i++]);
+        next = (next + 1) % spare.size();
+    }
 #endif
 
     void release() {
@@ -63,6 +103,15 @@ struct CaseResources {
             handle = nullptr;
         }
 #if RPP_BENCH_HIP
+        for (auto &slot : spare)
+            for (auto *ptr : slot)
+                bench_device_free(ptr, true);
+        spare.clear();
+        if (begin)
+            (void)hipEventDestroy(begin);
+        if (end)
+            (void)hipEventDestroy(end);
+        begin = end = nullptr;
         if (hipStream) {
             (void)hipStreamDestroy(hipStream);
             hipStream = nullptr;
@@ -72,7 +121,8 @@ struct CaseResources {
         caseId = -1;
     }
 
-    void build(int id, const AdapterFactory &factory, const BenchContext &c) {
+    void build(int id, const AdapterFactory &factory, const BenchContext &c,
+               [[maybe_unused]] const BenchConfig &cfg) {
         release();
         caseId = id;
         ctx = c;
@@ -133,6 +183,10 @@ struct CaseResources {
             }
             adapter->setup(ctx, srcs, dsts);
             ready = true;
+#if RPP_BENCH_HIP
+            if (ctx.isHip)
+                prepareDiagnostics(cfg);
+#endif
         } catch (const std::exception &e) {
             failed = true;
             error = std::string("case setup failed: ") + e.what();
@@ -144,6 +198,13 @@ struct CaseResources {
 // releases the previous one - at most one case's GPU memory is resident.
 // (Assumes single-threaded benchmarks, which is how they are registered.)
 CaseResources g_case;
+bool hipPreheated = false;
+using Clock = std::chrono::steady_clock;
+
+/** @brief Wall time since the start of a measurement window, in seconds. */
+double elapsed(Clock::time_point start) {
+    return std::chrono::duration<double>(Clock::now() - start).count();
+}
 
 /**
  * @brief One invocation of the op: refresh ROI, launch, and (on HIP) synchronize.
@@ -163,14 +224,28 @@ std::string run_one(const BenchContext &ctx, std::vector<TensorBuffer> &srcs,
         s.resetRoi();
     for (auto &d : dsts)
         d.resetRoi();
+#if RPP_BENCH_HIP
+    if (!g_case.spare.empty())
+        g_case.rotate();
+    if (g_case.begin && hipEventRecord(g_case.begin, g_case.hipStream) != hipSuccess)
+        return "HIP start event failed";
+#endif
     RppStatus st = g_case.adapter->run(ctx, srcs, dsts, g_case.handle);
 #if RPP_BENCH_HIP
     if (ctx.isHip) {
         // The rppt_* launch is async; a kernel fault surfaces here. Capture it
         // so a single failure doesn't spam thousands of launches.
+        if (g_case.end && hipEventRecord(g_case.end, g_case.hipStream) != hipSuccess)
+            return "HIP stop event failed";
         hipError_t he = hipStreamSynchronize(g_case.hipStream);
         if (he != hipSuccess)
             return std::string("HIP kernel fault: ") + hipGetErrorString(he);
+        if (g_case.end) {
+            float ms = 0;
+            if (hipEventElapsedTime(&ms, g_case.begin, g_case.end) != hipSuccess)
+                return "HIP event timing failed";
+            g_case.eventMs += ms;
+        }
     }
 #endif
     if (st != RPP_SUCCESS)
@@ -184,12 +259,12 @@ std::string run_one(const BenchContext &ctx, std::vector<TensorBuffer> &srcs,
  * @param caseId Index of the registered case (keys the reused resources).
  * @param factory Factory that builds the op adapter.
  * @param ctx The fully-resolved sweep point.
- * @param warmupIters Untimed iterations run once per case before measuring.
+ * @param cfg Timing settings owned by main through benchmark shutdown.
  */
 void run_case(benchmark::State &state, int caseId, const AdapterFactory &factory,
-              const BenchContext &ctx, int warmupIters) {
+              const BenchContext &ctx, const BenchConfig &cfg) {
     if (g_case.caseId != caseId)
-        g_case.build(caseId, factory, ctx); // first invocation for this case
+        g_case.build(caseId, factory, ctx, cfg); // first invocation for this case
     if (g_case.failed) {
         state.SkipWithError(g_case.error);
         return;
@@ -198,25 +273,111 @@ void run_case(benchmark::State &state, int caseId, const AdapterFactory &factory
     std::vector<TensorBuffer> &srcs = g_case.srcs;
     std::vector<TensorBuffer> &dsts = g_case.dsts;
 
-    // Untimed warmup, run once per case (before the calibration ramp's first
-    // measured invocation) to reach steady clocks / paged-in buffers.
+    auto invoke = [&]() {
+        auto error = run_one(ctx, srcs, dsts);
+        if (!error.empty())
+            state.SkipWithError(error);
+        return error.empty();
+    };
+
     if (!g_case.warmed) {
-        for (int i = 0; i < warmupIters; ++i) {
-            std::string err = run_one(ctx, srcs, dsts);
-            if (!err.empty()) {
-                state.SkipWithError(err);
+        if (ctx.isHip && !hipPreheated) {
+            const auto start = Clock::now();
+            while (elapsed(start) < cfg.hipPreheatSec)
+                if (!invoke())
+                    return;
+            hipPreheated = true;
+        }
+        for (int i = 0; i < cfg.warmupIterations; ++i)
+            if (!invoke())
                 return;
+
+        // Compare successive half-windows. Bound warmup at 3x the requested
+        // duration so a noisy device cannot stall the sweep.
+        if (cfg.warmupSec > 0) {
+            double previous = 0;
+            bool stable = false;
+            int windows = 0;
+            while (!stable && windows < 6) {
+                const auto start = Clock::now();
+                int calls = 0;
+                do {
+                    if (!invoke())
+                        return;
+                    ++calls;
+                } while (elapsed(start) < cfg.warmupSec / 2);
+                const double latency = elapsed(start) / calls;
+                stable = std::abs(latency - previous) <= previous * 0.02;
+                previous = latency;
+                ++windows;
             }
+            g_case.warmupWindows = windows;
+            g_case.converged = stable;
         }
         g_case.warmed = true;
     }
 
-    for (auto _ : state) {
-        (void)_; // benchmark loop sentinel; body work is what's timed
-        std::string err = run_one(ctx, srcs, dsts);
-        if (!err.empty()) {
-            state.SkipWithError(err);
-            break;
+#if RPP_BENCH_HIP
+    g_case.eventMs = 0;
+#endif
+    if (cfg.independentRepetitions && cfg.minTimeSec > 0) {
+        // Start the real/CPU timers with one call. The second batch consumes
+        // the remaining budget of one and reports its actual size via Google
+        // Benchmark's supported batch overshoot. No cross-repeat calibration.
+        if (!state.KeepRunningBatch(1))
+            return;
+        const auto start = Clock::now();
+        if (!invoke())
+            return;
+        benchmark::IterationCount calls = 0;
+        do {
+            if (!invoke())
+                return;
+            ++calls;
+        } while (elapsed(start) < cfg.minTimeSec);
+        const double seconds = elapsed(start);
+        state.KeepRunningBatch(calls);
+        state.KeepRunningBatch(1); // finish timing
+        state.counters["sample_sec"] = seconds;
+    } else {
+        for (auto _ : state) {
+            (void)_;
+            if (!invoke())
+                return;
+        }
+    }
+    if (cfg.warmupSec > 0) {
+        state.counters["warmup_windows"] = g_case.warmupWindows;
+        state.counters["warmup_converged"] = g_case.converged;
+    }
+
+#if RPP_BENCH_HIP
+    if (g_case.end)
+        state.counters["hip_event_ns"] = g_case.eventMs * 1e6 / state.iterations();
+    if (ctx.isHip)
+        state.counters["hip_buffer_sets"] = cfg.hipBufferSets;
+#endif
+
+    // Retain the legacy source-stride rate for existing result readers.
+    // Report logical payload only for operations with a known read footprint.
+    size_t allocation = 0;
+    for (const auto &src : srcs)
+        allocation += src.sizeBytes;
+    state.counters["input_allocation_bytes"] = static_cast<double>(allocation);
+    if (srcs[0].kind == TensorKind::IMAGE && dsts[0].kind == TensorKind::IMAGE) {
+        const double outPixels = static_cast<double>(ctx.batch) * ctx.dstWidth * ctx.dstHeight;
+        state.counters["output_pixels_per_sec"] =
+            benchmark::Counter(outPixels, benchmark::Counter::kIsIterationInvariantRate);
+        const bool crop = ctx.opName == "crop" || ctx.opName == "crop_mirror_normalize";
+        if (crop || ctx.opName == "copy" || ctx.opName == "brightness" ||
+            ctx.opName == "channel_permute") {
+            const double inPixels = crop ? outPixels : double(ctx.batch) * ctx.width * ctx.height;
+            const double read = inPixels * srcs[0].channels * dtype_size(srcs[0].dtype);
+            const double written = outPixels * dsts[0].channels * dtype_size(dsts[0].dtype);
+            state.counters["logical_input_bytes"] = read;
+            state.counters["logical_output_bytes"] = written;
+            state.counters["effective_bytes_per_sec"] =
+                benchmark::Counter(read + written, benchmark::Counter::kIsIterationInvariantRate);
         }
     }
 
@@ -301,17 +462,18 @@ int register_benchmarks(const BenchConfig &cfg, std::vector<std::string> *names)
                                     std::string name = encode_name(ctx);
                                     if (names)
                                         names->push_back(name);
-                                    const int warmupIters = cfg.warmupIterations;
                                     auto *b = benchmark::RegisterBenchmark(
                                         name,
-                                        [caseId, factory, ctx, warmupIters](benchmark::State &st) {
-                                            run_case(st, caseId, factory, ctx, warmupIters);
+                                        [caseId, factory, ctx, &cfg](benchmark::State &st) {
+                                            run_case(st, caseId, factory, ctx, cfg);
                                         });
                                     b->UseRealTime();
                                     // Iterations and MinTime are mutually exclusive in
                                     // Google Benchmark; the config parser rejects setting
                                     // both, so at most one branch fires here.
-                                    if (cfg.iterations > 0)
+                                    if (cfg.independentRepetitions && cfg.minTimeSec > 0)
+                                        b->Iterations(2); // first call + variable batch
+                                    else if (cfg.iterations > 0)
                                         b->Iterations(cfg.iterations);
                                     else if (cfg.minTimeSec > 0.0)
                                         b->MinTime(cfg.minTimeSec);

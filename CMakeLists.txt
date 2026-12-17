@@ -65,6 +65,7 @@ FetchContent_Declare(nlohmann_json
     GIT_TAG        v3.11.3
     GIT_SHALLOW    TRUE)
 FetchContent_MakeAvailable(benchmark nlohmann_json)
+include(cmake/benchmark_statistics.cmake)
 
 # ----------------------------------------------------------------------------
 # Benchmark executable.
