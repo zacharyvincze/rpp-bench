@@ -358,8 +358,6 @@ void run_case(benchmark::State &state, int caseId, const AdapterFactory &factory
         state.counters["hip_buffer_sets"] = cfg.hipBufferSets;
 #endif
 
-    // Retain the legacy source-stride rate for existing result readers.
-    // Report logical payload only for operations with a known read footprint.
     size_t allocation = 0;
     for (const auto &src : srcs)
         allocation += src.sizeBytes;
@@ -368,17 +366,6 @@ void run_case(benchmark::State &state, int caseId, const AdapterFactory &factory
         const double outPixels = static_cast<double>(ctx.batch) * ctx.dstWidth * ctx.dstHeight;
         state.counters["output_pixels_per_sec"] =
             benchmark::Counter(outPixels, benchmark::Counter::kIsIterationInvariantRate);
-        const bool crop = ctx.opName == "crop" || ctx.opName == "crop_mirror_normalize";
-        if (crop || ctx.opName == "copy" || ctx.opName == "brightness" ||
-            ctx.opName == "channel_permute") {
-            const double inPixels = crop ? outPixels : double(ctx.batch) * ctx.width * ctx.height;
-            const double read = inPixels * srcs[0].channels * dtype_size(srcs[0].dtype);
-            const double written = outPixels * dsts[0].channels * dtype_size(dsts[0].dtype);
-            state.counters["logical_input_bytes"] = read;
-            state.counters["logical_output_bytes"] = written;
-            state.counters["effective_bytes_per_sec"] =
-                benchmark::Counter(read + written, benchmark::Counter::kIsIterationInvariantRate);
-        }
     }
 
     // Rate counters (kIsIterationInvariantRate multiplies by iterations / time).
