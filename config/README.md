@@ -9,13 +9,13 @@ Each JSON file here describes a benchmark sweep: global timing, a `defaults` mat
 | [sweep_host.json](sweep_host.json) | Full HOST sweep. |
 | [sweep_hip.json](sweep_hip.json) | Full HIP sweep. |
 | [full.json](full.json) | Periodic performance reference: both sweeps combined into one run. |
-| [full_hip_duration.json](full_hip_duration.json) | Recommended HIP comparison across machines. Uses seven independent repetitions of at least 200 ms each. |
+| [full_hip_duration.json](full_hip_duration.json) | Recommended HIP comparison across machines. Uses adaptive warmup and seven independent repetitions of at least 10 ms each. |
 
 Run `./build/rpp_bench --config=config/full_hip_duration.json --progress` on each machine with matching RPP and HIP runtime versions. The duration sweep uses the HIP cases from `full.json` except for `lens_correction`, covering 4,048 cases across 84 operators. Compare median wall times for matched cases.
 
 ## Independent duration measurements
 
-The duration sweep runs the first selected HIP case for `hip_preheat_sec` (2 seconds) before warmup. Each case gets at least `warmup_sec` (100 ms) of untimed calls after any fixed warmup iterations. Two successive 50 ms windows must agree within 2% in mean latency. After six windows, measurement proceeds with `warmup_converged=0` if the case is still unstable. The full sweep takes at least 101 minutes plus setup and extra warmup.
+The duration sweep runs the first selected HIP case for `hip_preheat_sec` (0.5 seconds) before warmup. Each case gets at least `warmup_sec` (100 ms) of untimed calls after any fixed warmup iterations. Two successive 50 ms windows must agree within 2% in mean latency. After six windows, measurement proceeds with `warmup_converged=0` if the case is still unstable. The full sweep takes at least 11.5 minutes plus setup and extra warmup.
 
 With `independent_repetitions` enabled, each repetition runs until `min_time_sec` elapses. The Google Benchmark name suffix `iterations:2` denotes the two internal batch accounting steps. Use the numeric `iterations` field in each raw result for the actual number of API calls and `sample_sec` for elapsed time. The build adapts Google Benchmark 1.9.1 statistics to weight each repetition equally even when call counts differ. A CLI `--benchmark_min_time` override restores Google Benchmark calibration. Existing configs default to disabled duration warmup, preheat and independent timing.
 

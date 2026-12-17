@@ -1,9 +1,9 @@
 {
-  "repetitions": 7,
-  "hip_preheat_sec": 2.0,
+  "hip_preheat_sec": 0.5,
   "warmup_sec": 0.1,
+  "repetitions": 7,
   "independent_repetitions": true,
-  "min_time_sec": 0.2,
+  "min_time_sec": 0.01,
   "defaults": {
     "backends": [
       "HIP"
