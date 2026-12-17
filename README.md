@@ -38,6 +38,19 @@ Point at a specific RPP with `-DROCM_PATH=/opt/rocm-x.y.z` or `-Drpp_DIR=/path/t
 
 Configs ship in [config/](config/); see [config/README.md](config/README.md) for what each one covers and when to use it. Use `--benchmark_filter=<regex>` (standard Google Benchmark substring match; leading `-` inverts) to select cases, and `--progress` for a compact live progress line.
 
+### CPU affinity on Linux
+
+The default `--cpu=auto` limits HIP-only runs to CPUs shared by the calling thread's inherited affinity mask and the selected HIP device's PCI `local_cpulist`. It keeps all CPUs in that intersection available, including logical siblings. The intersection may contain only one CPU. HOST and mixed runs keep the inherited mask. Filtering a mixed configuration down to HIP cases enables automatic locality.
+
+| Option | Behavior |
+|---|---|
+| `--cpu=auto` | Prefer the GPU-local set. Keep the inherited mask with a warning if locality is unavailable, the intersection is empty, or Linux denies the change. |
+| `--cpu=single` | Select the lowest allowed GPU-local CPU, falling back to the lowest allowed CPU. |
+| `--cpu=2,4-7` | Require this exact CPU list. A single ID such as `--cpu=4` also works. |
+| `--cpu=off` | Keep the inherited mask, including any external `taskset` or scheduler restrictions. |
+
+Use `taskset -pc $$` to check which logical CPUs your shell can use. Explicit CPU lists outside this mask are rejected. The harness sets the benchmark thread's affinity before measurement. Newly created threads normally inherit it. Existing runtime threads can retain their own affinity, including those created during GPU discovery. Affinity does not reserve CPUs or bind memory. Compare runs using the same policy and check `cpu_affinity_policy` and `cpu_affinity` in the JSON context for the policy and effective mask.
+
 ## Results and run metadata
 
 Every run writes its results as JSON to `results/<config-stem>_<YYYYmmdd-HHMMSS>_<host>.json` (git-ignored), unless you pass `--benchmark_out=<file>` (with `--benchmark_out_format` choosing json/csv) or `--no-results-file`. A run that executes no cases (a filter that matches nothing, `--benchmark_list_tests`) writes nothing.

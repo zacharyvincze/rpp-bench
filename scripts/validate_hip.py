@@ -26,7 +26,7 @@ def run(args, prefix, pattern):
                                       "power1_average", "power1_input")]
     sensors.append(device / "gpu_busy_percent")
     output = prefix.with_suffix(".json")
-    cmd = ["taskset", "-c", str(args.cpu), args.binary, "--config=" + args.config,
+    cmd = [args.binary, "--cpu=" + args.cpu, "--config=" + args.config,
            "--benchmark_filter=" + pattern, "--benchmark_out=" + str(output)]
     with prefix.with_suffix(".log").open("w") as log, prefix.with_suffix(".csv").open("w") as f:
         writer = csv.writer(f)
@@ -108,7 +108,7 @@ def main():
     parser.add_argument("--config", default="config/full_hip_duration.json")
     parser.add_argument("--binary", default="build/rpp_bench")
     parser.add_argument("--filter", required=True)
-    parser.add_argument("--cpu", required=True, type=int)
+    parser.add_argument("--cpu", default="auto", help="Harness affinity: auto, single, off, or a Linux CPU list")
     parser.add_argument("--pci", required=True)
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--retries", type=int, default=1)

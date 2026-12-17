@@ -24,6 +24,7 @@
 
 #include "cli/bench_cli.hpp"
 #include "config/bench_config.hpp"
+#include "harness/bench_affinity.hpp"
 #include "harness/bench_metadata.hpp"
 #include "harness/bench_registry.hpp"
 #include "harness/bench_runner.hpp"
@@ -63,6 +64,11 @@ int main(int argc, char **argv) {
         return 2;
     }
 
+    std::string cpuPolicy = "auto";
+    if (has_flag_named(argc, argv, "--cpu")) {
+        cpuPolicy = flag_value(argc, argv, "--cpu");
+        strip_flag(argc, argv, ("--cpu=" + cpuPolicy).c_str());
+    }
     const bool noResultsFile = strip_flag(argc, argv, "--no-results-file");
     const std::string configPath = extract_config(argc, argv);
     if (configPath.empty()) {
@@ -115,6 +121,21 @@ int main(int argc, char **argv) {
     benchmark::Initialize(&argc, argv);
     if (benchmark::ReportUnrecognizedArguments(argc, argv))
         return 1;
+    std::vector<std::string> hostNames;
+    for (const auto &name : names)
+        if (name.find("/backend:HOST/") != std::string::npos)
+            hostNames.push_back(name);
+    const bool hipOnly = count_matching(hostNames, benchmark::GetBenchmarkFilter()) == 0;
+    try {
+        const auto cpu = configure_affinity(cpuPolicy, hipOnly);
+        benchmark::AddCustomContext("cpu_affinity", cpu);
+        benchmark::AddCustomContext("cpu_affinity_policy", cpuPolicy);
+        std::fprintf(stderr, "rpp_bench: CPU affinity %s (policy %s)\n", cpu.c_str(),
+                     cpuPolicy.c_str());
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "error: %s (use --cpu=off to preserve inherited affinity)\n", e.what());
+        return 2;
+    }
     add_run_metadata(configPath, commandLine);
     if (!resultsPath.empty())
         std::fprintf(stderr, "rpp_bench: writing results to %s\n", resultsPath.c_str());

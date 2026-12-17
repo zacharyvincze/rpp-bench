@@ -21,10 +21,10 @@ With `independent_repetitions` enabled, each repetition runs until `min_time_sec
 
 ## Checking repeatability on Linux
 
-Choose a CPU local to the GPU and pass its PCI address. For example, from the repository root run
+Pass the GPU PCI address for telemetry. The validator uses automatic GPU-local CPU affinity by default. Use `--cpu single`, `--cpu off` or an explicit CPU list to override it. For example, from the repository root run
 
 ```sh
-python3 scripts/validate_hip.py results/check-01 --cpu 6 --pci 0000:43:00.0 \
+python3 scripts/validate_hip.py results/check-01 --pci 0000:43:00.0 \
   --filter='^op:(copy|brightness)/backend:HIP/dtype:U8/layout:PKD3/batch:8/size:1280x720/'
 ```
 

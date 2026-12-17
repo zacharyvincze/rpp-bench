@@ -39,6 +39,7 @@ GROUP_KEYS = ["backend", "dtype", "layout", "batch", "size"]
 # Context keys shown side by side in the run-metadata panel, in display order.
 META_KEYS = [
     "date", "host_name", "gpu_name", "gpu_arch", "gpu_perf_level", "cpu_model",
+    "cpu_affinity_policy", "cpu_affinity",
     "rpp_version", "rpp_backend", "rpp_library", "rocm_version", "hip_runtime_version",
     "rpp_bench_commit", "config_path", "config_hash", "library_build_type", "command_line",
 ]
@@ -48,6 +49,7 @@ WARN_KEYS = {
     "gpu_name": "different GPUs",
     "gpu_arch": "different GPU architectures",
     "cpu_model": "different CPUs",
+    "cpu_affinity": "different CPU affinity",
     "library_build_type": "different benchmark library build types",
     "gpu_perf_level": "different GPU clock policies",
 }
