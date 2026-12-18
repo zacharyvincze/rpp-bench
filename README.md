@@ -90,7 +90,13 @@ uv run scripts/compare.py base.json new.json -o cmp.html  # HTML A/B report (std
 
 `plot.py` writes one horizontal bar chart per operator into the output directory (one bar per fully-resolved config, sorted by runtime and coloured by dtype). Add `--per-image` to normalize runtime by batch, or `--linear` for a linear x-axis.
 
-`compare.py` matches cases across a baseline and a candidate result file by their decoded name and writes a self-contained dark-mode HTML report: overall and per-backend geomean speedup (baseline time ÷ candidate time), a speedup histogram, geomean breakdowns by backend/dtype/layout/batch/size and by op, the biggest regressions/improvements, a filterable table of every case, and a side-by-side diff of run metadata. `--threshold` (default 5%) sets the change treated as noise; `--base-label`/`--new-label` rename the two sides.
+### Comparing runs
+
+`compare.py` matches cases by decoded name and writes a self-contained HTML report. Speedup is baseline time divided by candidate time. With the default `--threshold 5`, ratios above 1.05× count as faster and ratios below 1/1.05× count as slower. Use `--base-label` and `--new-label` to name the runs.
+
+In **Explore matched cases**, group by operator and split by layout to see whether a slowdown affects one layout or the whole operator. Sort by **Slower** to find groups with many regressions. Select a group name or a ratio to inspect individual cases and their timing diagnostics. **Back to groups** returns to the matrix.
+
+Combine dimension filters, a case-name regex, verdict, and high repetition CV to narrow the selection. The counts and geometric mean above the table update with the filters. The overview, histogram, and biggest movers always cover all matched cases. High CV means at least one run’s repetition CV exceeded the configured threshold.
 
 ## Operators
 

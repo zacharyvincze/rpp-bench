@@ -34,9 +34,6 @@ from pathlib import Path
 # Kept in sync with json2csv.py / encode_name() in common/harness/bench_name.cpp.
 NAME_KEYS = ["op", "backend", "dtype", "layout", "batch", "size", "dst", "params"]
 
-# Dimensions that get their own geomean breakdown panel ("op" gets the big table).
-GROUP_KEYS = ["backend", "dtype", "layout", "batch", "size"]
-
 # Context keys shown side by side in the run-metadata panel, in display order.
 META_KEYS = [
     "date", "host_name", "gpu_name", "gpu_arch", "gpu_perf_level", "cpu_model",
@@ -179,17 +176,6 @@ def summarize(rows, thr):
     }
 
 
-def sort_key_value(key, v):
-    """Natural ordering for group values: batch numerically, size by pixel count."""
-    if key == "batch" and v.isdigit():
-        return (0, int(v), v)
-    if key == "size" and "x" in v:
-        w, _, h = v.partition("x")
-        if w.isdigit() and h.isdigit():
-            return (0, int(w) * int(h), v)
-    return (1, 0, v)
-
-
 # --------------------------------------------------------------------------- formatting
 
 def esc(x):
@@ -223,117 +209,37 @@ def pct_text(s):
     return f"{(1 / s - 1) * 100:.1f}% slower"
 
 
-def bar(s, span, tip):
-    """Diverging bar on a log2 axis centered at 1.0×, clamped to ±span."""
-    v = math.log2(s)
-    w = min(abs(v) / span, 1.0) * 50 if span > 0 else 0
-    side = "pos" if v >= 0 else "neg"
-    clip = " clip" if abs(v) > span else ""
-    return (f'<div class="track" data-tip="{esc(tip)}"><div class="mid"></div>'
-            f'<div class="fill {side}{clip}" style="width:{w:.2f}%"></div></div>')
-
-
-def bar_span(stats, cap=2.0):
-    """Symmetric log2 half-range covering the rows' geomeans (min ±10%, max ±4×)."""
-    m = max((abs(math.log2(st["geo"])) for st in stats), default=0)
-    return min(max(m * 1.1, math.log2(1.1)), cap)
-
-
-def stat_cell(st, thr):
-    cls, glyph, _ = verdict(st["geo"], thr)
-    return f'<td class="num"><span class="g {cls}">{glyph}</span> {fmt_x(st["geo"])}</td>'
-
-
-def counts_cell(st):
-    return (f'<td class="num counts"><span class="up">▲</span>{st["better"]} '
-            f'<span class="down">▼</span>{st["worse"]}</td>')
-
-
-# --------------------------------------------------------------------------- sections
-
-def group_panel(key, rows, thr):
-    groups = defaultdict(list)
-    for r in rows:
-        groups[r["fields"][key] or "—"].append(r)
-    items = sorted(groups.items(), key=lambda kv: sort_key_value(key, kv[0]))
-    stats = [(k, summarize(v, thr)) for k, v in items]
-    span = bar_span([st for _, st in stats])
-    body = []
-    for k, st in stats:
-        tip = (f"{key}={k}\ngeomean {fmt_x(st['geo'])} ({pct_text(st['geo'])})\n"
-               f"{st['n']} cases · {st['better']} faster · {st['worse']} slower\n"
-               f"range {fmt_x(st['min'])} – {fmt_x(st['max'])}")
-        body.append(f"<tr><td>{esc(k)}</td>{stat_cell(st, thr)}"
-                    f"<td class='barcell'>{bar(st['geo'], span, tip)}</td>"
-                    f"<td class='num dim'>{st['n']}</td>{counts_cell(st)}</tr>")
-    return (f'<section class="panel"><h3>by {esc(key)}</h3><table class="grp">'
-            f"<thead><tr><th>{esc(key)}</th><th class='num'>geomean</th><th></th>"
-            f"<th class='num'>n</th><th class='num'>▲ / ▼</th></tr></thead>"
-            f"<tbody>{''.join(body)}</tbody></table></section>")
-
-
-def op_table(rows, thr):
-    by_op = defaultdict(list)
-    for r in rows:
-        by_op[r["fields"]["op"]].append(r)
-    backends = sorted({r["fields"]["backend"] for r in rows})
-    stats = sorted(((op, summarize(v, thr), v) for op, v in by_op.items()),
-                   key=lambda t: t[1]["geo"])
-    span = bar_span([st for _, st, _ in stats])
-    multi = len(backends) > 1
-    head = "".join(f"<th class='num'>{esc(b)}</th>" for b in backends) if multi else ""
-    body = []
-    for op, st, v in stats:
-        tip = (f"{op}\ngeomean {fmt_x(st['geo'])} ({pct_text(st['geo'])})\n"
-               f"{st['n']} cases · {st['better']} faster · {st['worse']} slower")
-        per_b = ""
-        if multi:
-            for b in backends:
-                sub = [r for r in v if r["fields"]["backend"] == b]
-                if sub:
-                    g = geomean([r["speedup"] for r in sub])
-                    cls, glyph, _ = verdict(g, thr)
-                    per_b += f'<td class="num"><span class="g {cls}">{glyph}</span> {fmt_x(g)}</td>'
-                else:
-                    per_b += '<td class="num dim">—</td>'
-        body.append(
-            f"<tr data-op='{esc(op)}'><td class='opname'>{esc(op)}</td>{stat_cell(st, thr)}"
-            f"<td class='barcell wide'>{bar(st['geo'], span, tip)}</td>{per_b}"
-            f"<td class='num dim'>{fmt_x(st['min'])}</td><td class='num dim'>{fmt_x(st['max'])}</td>"
-            f"<td class='num dim'>{st['n']}</td>{counts_cell(st)}</tr>")
-    return (f'<table class="grp ops"><thead><tr><th>op</th><th class="num">geomean</th>'
-            f'<th class="axis"><span>slower</span><span>1.0×</span><span>faster</span></th>{head}'
-            f'<th class="num">min</th><th class="num">max</th><th class="num">n</th>'
-            f'<th class="num">▲ / ▼</th></tr></thead><tbody>{"".join(body)}</tbody></table>')
-
-
 def histogram(rows, thr, nbins_half=20, span=1.0):
     """SVG histogram of log2(speedup); outer bins collect everything past ±span (±2×)."""
     width = span / nbins_half
-    counts = [0] * (2 * nbins_half)
+    counts = [dict(flat=0, down=0, up=0) for _ in range(2 * nbins_half)]
     for r in rows:
         v = max(-span, min(span - 1e-12, math.log2(r["speedup"])))
-        counts[min(int((v + span) / width), 2 * nbins_half - 1)] += 1
+        index = min(int((v + span) / width), len(counts) - 1)
+        counts[index][verdict(r["speedup"], thr)[0]] += 1
     W, H, padb, padt = 800, 170, 22, 8
-    cmax = max(counts) or 1
+    cmax = max(sum(bucket.values()) for bucket in counts) or 1
     bw = W / len(counts)
-    lthr = math.log2(1 + thr)
     bars = []
-    for i, c in enumerate(counts):
+    for i, bucket in enumerate(counts):
+        c = sum(bucket.values())
         lo, hi = -span + i * width, -span + (i + 1) * width
-        mid = (lo + hi) / 2
-        cls = "pos" if mid > lthr else "neg" if mid < -lthr else "neu"
-        h = (H - padb - padt) * c / cmax
         lo_t = "≤" if i == 0 else ""
         hi_t = "≥" if i == len(counts) - 1 else ""
         rng = (f"{lo_t}{2 ** hi:.3f}×" if i == 0 else f"{hi_t}{2 ** lo:.3f}×" if hi_t
                else f"{2 ** lo:.3f}× – {2 ** hi:.3f}×")
         tip = f"{rng}\n{c} case{'s' if c != 1 else ''}"
-        y = H - padb - h
+        y = H - padb
         bars.append(f'<g class="hb" data-tip="{esc(tip)}"><rect class="hit" x="{i * bw:.1f}" y="{padt}" '
-                    f'width="{bw:.1f}" height="{H - padb - padt}"/>'
-                    + (f'<rect class="{cls}" x="{i * bw + 1:.1f}" y="{y:.1f}" width="{bw - 2:.1f}" '
-                       f'height="{h:.1f}" rx="2"/>' if c else "") + "</g>")
+                    f'width="{bw:.1f}" height="{H - padb - padt}"/>')
+        # A bin can straddle the threshold. Color each portion by its actual verdict.
+        for key, cls in (("flat", "neu"), ("up", "pos"), ("down", "neg")):
+            if bucket[key]:
+                h = (H - padb - padt) * bucket[key] / cmax
+                y -= h
+                bars.append(f'<rect class="{cls}" x="{i * bw + 1:.1f}" y="{y:.1f}" '
+                            f'width="{bw - 2:.1f}" height="{h:.1f}"/>')
+        bars.append("</g>")
     ticks = []
     for t in (0.5, 0.71, 1.0, 1.41, 2.0):
         x = (math.log2(t) + span) / (2 * span) * W
@@ -403,158 +309,8 @@ def unmatched_list(keys, title):
 
 # --------------------------------------------------------------------------- page
 
-CSS = """
-:root{color-scheme:dark;--page:#0b0b0b;--surface:#191919;--surface-2:#222;--ink:#efefef;--ink-2:#9c9c9c;
---grid:#303030;--axis:#474747;--border:rgba(255,255,255,.10);--pos:#338ced;--neg:#eb6263;--neu:#383838;
---warn:#fbb315}
-*{box-sizing:border-box}
-body{margin:0;background:var(--page);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:1280px;margin:0 auto;padding:28px 24px 64px}
-h1{font-size:22px;margin:0 0 4px;font-weight:600}
-h2{font-size:16px;font-weight:600;margin:36px 0 12px}
-h3{font-size:13px;font-weight:600;margin:0 0 8px;color:var(--ink-2);text-transform:uppercase;letter-spacing:.04em}
-.sub{color:var(--ink-2);margin:0 0 20px}
-.sub b{color:var(--ink);font-weight:600}
-.dim{color:var(--ink-2)} .small{font-size:12px}
-.callout{border:1px solid var(--border);border-left:3px solid var(--warn);background:var(--surface);padding:10px 14px;border-radius:6px;margin:0 0 16px}
-.callout b{color:var(--warn)}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
-.tile{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px 16px}
-.tile .k{color:var(--ink-2);font-size:12px}
-.tile .v{font-size:28px;font-weight:600;margin-top:2px}
-.tile .s{color:var(--ink-2);font-size:12px;margin-top:2px}
-.tile.hero{grid-column:span 2}
-.tile.hero .v{font-size:40px}
-.panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(400px,1fr));gap:12px}
-.panel{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px 16px;overflow-x:auto}
-.panel .barcell{min-width:90px}
-.card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px 16px;overflow-x:auto}
-table{border-collapse:collapse;width:100%}
-th,td{padding:4px 8px;text-align:left;white-space:nowrap}
-th{font-weight:500;color:var(--ink-2);font-size:12px;border-bottom:1px solid var(--axis)}
-td{border-bottom:1px solid var(--grid)}
-tbody tr:hover td{background:var(--surface-2)}
-.num{text-align:right;font-variant-numeric:tabular-nums}
-.counts{font-size:12px;color:var(--ink-2)}
-.g{font-size:10px;vertical-align:1px}
-.up{color:var(--pos)} .down{color:var(--neg)} .flat{color:var(--ink-2)}
-.opname{font-weight:500}
-.tag{font-size:11px;color:var(--ink-2);border:1px solid var(--border);border-radius:4px;padding:0 4px;margin-left:4px;font-weight:400}
-.barcell{width:30%;min-width:140px}
-.barcell.wide{width:34%}
-.track{position:relative;height:14px;cursor:default}
-.track .mid{position:absolute;left:50%;top:-3px;bottom:-3px;width:1px;background:var(--axis)}
-.track .fill{position:absolute;top:2px;height:10px}
-.track .fill.pos{left:calc(50% + 1px);background:var(--pos);border-radius:0 4px 4px 0}
-.track .fill.neg{right:calc(50% + 1px);background:var(--neg);border-radius:4px 0 0 4px}
-.track .fill.clip.pos{border-radius:0}.track .fill.clip.neg{border-radius:0}
-th.axis{display:flex;justify-content:space-between;font-size:11px}
-.hist{width:100%;height:170px;display:block}
-.hist text{fill:var(--ink-2);font-size:11px}
-.hist .pos{fill:var(--pos)} .hist .neg{fill:var(--neg)} .hist .neu{fill:#5a5a5a}
-.hist .hit{fill:transparent} .hist .hb:hover .hit{fill:rgba(255,255,255,.04)}
-.hist .base{stroke:var(--axis)} .hist .center{stroke:var(--axis);stroke-dasharray:3 3}
-.legend{display:flex;gap:16px;color:var(--ink-2);font-size:12px;margin-top:6px}
-.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
-.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(520px,1fr));gap:12px}
-table.meta td{white-space:normal;word-break:break-all;font-size:12px}
-table.meta td:first-child{white-space:nowrap;word-break:normal;width:1%}
-table.meta tr.diff td:not(:first-child){color:var(--warn)}
-details{margin-top:10px} summary{cursor:pointer;color:var(--ink-2)}
-ul.keys{font:12px ui-monospace,monospace;color:var(--ink-2);max-height:260px;overflow:auto;margin:6px 0}
-.controls{display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
-input,select{background:var(--surface-2);color:var(--ink);border:1px solid var(--axis);border-radius:6px;padding:6px 8px;font:inherit}
-input{min-width:340px}
-#cases th{cursor:pointer;user-select:none;position:sticky;top:0;background:var(--surface)}
-#cases th.sorted::after{content:" ↕";color:var(--ink)}
-#cases td{font-size:12.5px}
-#cases button{background:none;border:0;color:#8bc0ff;cursor:pointer;font:inherit;padding:0}
-#cases tr.selected{background:#203048}
-#timings{margin-bottom:14px}
-#case-name{overflow-wrap:anywhere;font-size:12px}
-#timings td:nth-child(2),#timings td:nth-child(4){width:35%}
-#timings i{display:block;height:9px;background:#aba5ff;border-radius:2px}
-#timings td:nth-child(4) i{background:#4fcdb6}
-.scroll{max-height:640px;overflow:auto}
-#tip{position:fixed;pointer-events:none;background:#2a2a2a;color:var(--ink);border:1px solid var(--border);
-border-radius:6px;padding:6px 9px;font-size:12px;white-space:pre;box-shadow:0 4px 14px rgba(0,0,0,.5);display:none;z-index:9}
-"""
-
-JS = r"""
-const tip=document.getElementById('tip');
-document.addEventListener('mousemove',e=>{
-  const t=e.target.closest('[data-tip]');
-  if(!t){tip.style.display='none';return;}
-  tip.textContent=t.dataset.tip;tip.style.display='block';
-  const r=tip.getBoundingClientRect();
-  let x=e.clientX+14,y=e.clientY+14;
-  if(x+r.width>innerWidth-8)x=e.clientX-r.width-14;
-  if(y+r.height>innerHeight-8)y=e.clientY-r.height-14;
-  tip.style.left=x+'px';tip.style.top=y+'px';
-});
-const KEYS=["op","backend","dtype","layout","batch","size","dst","params"];
-const fmtT=ns=>ns>=1e9?(ns/1e9).toPrecision(3)+' s':ns>=1e6?(ns/1e6).toPrecision(3)+' ms':ns>=1e3?(ns/1e3).toPrecision(3)+' µs':ns.toPrecision(3)+' ns';
-const fmtCv=c=>c==null?'—':(c*100).toFixed(1)+'%';
-const tbody=document.querySelector('#cases tbody'),q=document.getElementById('q'),st=document.getElementById('st'),cnt=document.getElementById('cnt');
-let sortCol=10,sortDir=1;
-function cls(s){return s>1+THR?['up','▲']:s<1/(1+THR)?['down','▼']:['flat','●'];}
-function showTimings(r){
-  document.getElementById('case-name').textContent=r?r[13]:'No matching case';
-  const body=document.querySelector('#timings tbody');
-  if(!r){body.innerHTML='';return;}
-  const values=[['Total wall',r[8],r[9]]];
-  for(const [key,label] of Object.entries(TIMINGS)){
-    const a=r[14][key],b=r[15][key];
-    if(a!=null||b!=null)values.push([label,a,b]);
-  }
-  const max=Math.max(...values.map(([,a,b])=>Math.max(a||0,b||0)));
-  const pair=v=>'<td>'+(v==null?'':'<i style="width:'+100*v/max+'%"></i>')+
-    '</td><td class="num">'+(v==null?'—':fmtT(v))+'</td>';
-  body.innerHTML=values.map(([label,a,b])=>'<tr><td>'+label+'</td>'+pair(a)+pair(b)+
-    '<td class="num">'+(a>0&&b>0?(a/b).toFixed(3)+'×':'—')+'</td></tr>').join('');
-}
-function render(){
-  let re=null;try{re=q.value?new RegExp(q.value,'i'):null}catch(e){re=null}
-  const want=st.value;
-  let rows=CASES.filter(r=>{
-    if(re&&!re.test(r[13]))return false;
-    if(want){const c=cls(r[10])[0];if(c!==want)return false;}
-    return true;});
-  rows.sort((a,b)=>{const x=a[sortCol],y=b[sortCol];return (x<y?-1:x>y?1:0)*sortDir;});
-  cnt.textContent=rows.length+' of '+CASES.length+' cases';
-  const out=[];
-  for(const r of rows.slice(0,2000)){
-    const [c,g]=cls(r[10]);
-    const cells=KEYS.map((k,i)=>{
-      const v=r[i].replaceAll('&','&amp;').replaceAll('<','&lt;');
-      return '<td'+(i>3?' class="dim"':'')+'>'+(i?v:'<button>'+v+'</button>')+'</td>';
-    });
-    out.push('<tr>'+cells.join('')
-      +'<td class="num dim">'+fmtT(r[8])+'</td><td class="num dim">'+fmtT(r[9])+'</td>'
-      +'<td class="num"><span class="g '+c+'">'+g+'</span> '+r[10].toFixed(3)+'×</td>'
-      +'<td class="num dim">'+fmtCv(r[11])+'</td><td class="num dim">'+fmtCv(r[12])+'</td></tr>');
-  }
-  if(rows.length>2000)out.push('<tr><td colspan="13" class="dim">… '+(rows.length-2000)+' more — refine the filter</td></tr>');
-  tbody.innerHTML=out.join('');
-  function select(index){
-    tbody.querySelector('.selected')?.classList.remove('selected');
-    if(rows[index])tbody.rows[index].classList.add('selected');
-    showTimings(rows[index]);
-  }
-  tbody.onclick=e=>{
-    const tr=e.target.closest('tr');
-    if(tr&&rows[tr.sectionRowIndex])select(tr.sectionRowIndex);
-  };
-  select(0);
-}
-document.querySelectorAll('#cases th').forEach((th,i)=>th.addEventListener('click',()=>{
-  sortDir=(sortCol===i)?-sortDir:1;sortCol=i;
-  document.querySelectorAll('#cases th').forEach(h=>h.classList.remove('sorted'));th.classList.add('sorted');render();}));
-q.addEventListener('input',render);st.addEventListener('change',render);
-document.querySelectorAll('tr[data-op]').forEach(tr=>tr.addEventListener('click',()=>{
-  q.value='^op:'+tr.dataset.op+'/';render();document.getElementById('all').scrollIntoView({behavior:'smooth'});}));
-render();
-"""
+# Inline the viewer so reports can be shared and opened offline.
+VIEWER = Path(__file__).with_name("compare")
 
 
 def build_html(args, ctx_b, ctx_n, base, new):
@@ -587,9 +343,12 @@ def build_html(args, ctx_b, ctx_n, base, new):
         warnings.append("GPU clock policy is <i>auto</i> on at least one run — clocks float, so expect extra noise")
     noisy = sum(1 for r in rows if max(r["cv_b"] or 0, r["cv_n"] or 0) > thr)
     if noisy:
-        warnings.append(f"{noisy} of {len(rows)} cases have a run-to-run CV above the ±{args.threshold:g}% "
-                        f"threshold; their verdicts may be noise")
-    warn_html = "".join(f'<div class="callout"><b>⚠ Heads up:</b> {w}</div>' for w in warnings)
+        warnings.append(f"{noisy} of {len(rows)} cases have a repetition CV above the {args.threshold:g}% "
+                        f"threshold. Their verdicts may be noise.")
+    warn_html = ""
+    if warnings:
+        items = "".join(f"<li>{w}</li>" for w in warnings)
+        warn_html = f'<aside class="callout"><b>Comparison notes</b><ul>{items}</ul></aside>'
 
     per_backend = ""
     backends = sorted({r["fields"]["backend"] for r in rows})
@@ -623,62 +382,68 @@ def build_html(args, ctx_b, ctx_n, base, new):
             base[r["key"]]["diagnostics"], new[r["key"]]["diagnostics"]]
         for r in rows], separators=(",", ":")).replace("<", r"\u003c")
 
-    panels = "".join(group_panel(k, rows, thr) for k in GROUP_KEYS
-                     if len({r["fields"][k] for r in rows}) > 0)
     unmatched = unmatched_list(only_b, "only in the baseline") + unmatched_list(only_n, "only in the candidate")
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>rpp-bench: {esc(label_n)} vs {esc(label_b)}</title><style>{CSS}</style></head>
+<title>rpp-bench: {esc(label_n)} vs {esc(label_b)}</title><style>{(VIEWER / 'report.css').read_text(encoding='utf-8')}</style></head>
 <body><main>
-<h1>rpp-bench comparison</h1>
-<p class="sub">Candidate <b>{esc(label_n)}</b> vs baseline <b>{esc(label_b)}</b> · speedup = baseline time ÷ candidate time
-(&gt; 1× is faster) · groups use the geometric mean · noise threshold ±{args.threshold:g}% · generated {datetime.now():%Y-%m-%d %H:%M}</p>
-{warn_html}
+<header><h1>rpp-bench <span class="dim">/</span> Run comparison</h1>
+<nav><a href="#explore">Explore</a><a href="#movers">Biggest movers</a><a href="#metadata">Run metadata</a></nav></header>
+<p class="sub">Baseline <b>{esc(label_b)}</b> &nbsp; → &nbsp; Candidate <b>{esc(label_n)}</b></p>
 {tiles}
 
-<h2>Distribution of per-case speedups</h2>
-<div class="card">{histogram(rows, thr)}
-<div class="legend"><span><i style="background:var(--neg)"></i>slower than −{args.threshold:g}%</span>
-<span><i style="background:#5a5a5a"></i>within ±{args.threshold:g}%</span>
-<span><i style="background:var(--pos)"></i>faster than +{args.threshold:g}%</span>
-<span>log scale · outer bins collect everything beyond 0.5× / 2×</span></div></div>
+{warn_html}
+<details class="card"><summary>Speedup distribution · {len(rows):,} matched cases</summary>
+{histogram(rows, thr)}
+<div class="legend"><span class="down">▼ Slower</span><span>● Within threshold</span>
+<span class="up">▲ Faster</span><span>Log scale · outer bins include the tails</span></div></details>
 
-<h2>Geomean by category</h2>
-<div class="panels">{panels}</div>
-
-<h2>Geomean by op <span class="dim small">(worst first · click a row to list its cases)</span></h2>
-<div class="card">{op_table(rows, thr)}</div>
-
-<h2>Biggest movers</h2>
-<div class="two">
-<div class="card"><h3><span class="down">▼</span> Top regressions</h3>{movers(rows, thr, args.top, True)}</div>
-<div class="card"><h3><span class="up">▲</span> Top improvements</h3>{movers(rows, thr, args.top, False)}</div>
+<h2 id="explore">Explore matched cases</h2>
+<noscript>Enable JavaScript for group and case tables.</noscript>
+<section class="card">
+<div class="controls">
+<div class="switch"><button id="groups">Groups</button><button id="individual">Cases</button></div>
+<input id="q" type="search" aria-label="Case name regex" placeholder="Search case names (regex)">
+<select id="st" aria-label="Verdict"><option value="">All verdicts</option><option value="down">▼ Slower</option>
+<option value="up">▲ Faster</option><option value="flat">● Within threshold</option></select>
+<label><input id="noise" type="checkbox"> CV above {args.threshold:g}%</label>
+<button id="reset">Reset</button>
 </div>
-
-<h2 id="all">All matched cases</h2>
-<div class="card">
-<div class="controls"><input id="q" placeholder="regex over the case name, e.g. backend:HIP/dtype:F32">
-<select id="st"><option value="">all verdicts</option><option value="down">▼ slower</option>
-<option value="up">▲ faster</option><option value="flat">● unchanged</option></select><span id="cnt" class="dim small"></span></div>
+<div class="controls" id="filters"></div>
+<div id="cnt" role="status"></div>
+<div id="matrix">
+<div class="controls"><label>Group by <select id="group"></select></label>
+<label>Split by <select id="split"></select></label>
+<span class="dim small">Select a group or cell to inspect its cases. Ratios are geometric means.</span></div>
+<div class="scroll"><table id="summary"></table></div>
+</div>
+<div id="individuals" hidden>
+<div class="controls"><button id="back">← Back to groups</button>
+<span id="range"></span><button id="prev">Previous</button><select id="page" aria-label="Page"></select><button id="next">Next</button></div>
 <h3>Median time per call · select a case below</h3>
 <div id="case-name"></div>
 <p class="dim small">Bars share one scale per case. GPU stream and process CPU can overlap wall time.
 Missing measurements appear as —. Verdicts use total wall time.</p>
 <table id="timings"><thead><tr><th>Metric</th><th colspan="2">Baseline</th>
 <th colspan="2">Candidate</th><th class="num">Ratio B/C</th></tr></thead><tbody></tbody></table>
-<div class="scroll"><table id="cases"><thead><tr>
-<th>op</th><th>backend</th><th>dtype</th><th>layout</th><th>batch</th><th>size</th><th>dst</th><th>params</th>
-<th class="num">wall base</th><th class="num">wall cand</th><th class="num sorted">speedup</th>
-<th class="num">CV base</th><th class="num">CV cand</th></tr></thead><tbody></tbody></table></div>
+<div class="scroll"><table id="cases"></table></div>
+</div>
+</section>
 {unmatched}
+
+<h2 id="movers">Biggest movers <span class="dim small">All matched cases</span></h2>
+<div class="two">
+<div class="card"><h3 class="down">▼ Top regressions</h3>{movers(rows, thr, args.top, True)}</div>
+<div class="card"><h3 class="up">▲ Top improvements</h3>{movers(rows, thr, args.top, False)}</div>
 </div>
 
-<h2>Run metadata <span class="dim small">(differences highlighted)</span></h2>
+<h2 id="metadata">Run metadata <span class="dim small">(differences highlighted)</span></h2>
 <div class="card">{meta_panel(ctx_b, ctx_n)}</div>
+<p class="dim small">Generated {datetime.now():%Y-%m-%d %H:%M} · Faster above {1+thr:.4g}× · Slower below {1/(1+thr):.4g}×</p>
 </main>
 <div id="tip"></div>
-<script>const THR={thr};const TIMINGS={json.dumps(TIMINGS)};const CASES={cases_json};{JS}</script>
+<script>const THR={thr};const TIMINGS={json.dumps(TIMINGS)};const CASES={cases_json};const KEYS={json.dumps(NAME_KEYS)};{(VIEWER / 'report.js').read_text(encoding='utf-8')}</script>
 </body></html>
 """
 
@@ -694,6 +459,9 @@ def main():
     ap.add_argument("--base-label", help="display name for the baseline (default: file stem)")
     ap.add_argument("--new-label", help="display name for the candidate (default: file stem)")
     args = ap.parse_args()
+
+    if not math.isfinite(args.threshold) or args.threshold < 0:
+        ap.error("--threshold must be finite and non-negative")
 
     ctx_b, base = load_results(args.baseline)
     ctx_n, new = load_results(args.candidate)
