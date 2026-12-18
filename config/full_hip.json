@@ -1,13 +1,14 @@
 {
-  "iterations": 10,
-  "repetitions": 1,
-  "warmup_iterations": 5,
+  "hip_preheat_sec": 0.5,
+  "warmup_sec": 0.1,
+  "repetitions": 7,
+  "min_time_sec": 0.05,
 
   "defaults": {
-    "backends": ["HOST"],
+    "backends": ["HIP"],
     "dtypes": ["U8", "F32"],
     "layouts": ["PKD3", "PLN3"],
-    "batch_sizes": [1, 8],
+    "batch_sizes": [1, 8, 64],
     "image_sizes": [[224, 224], [640, 640], [1280, 720], [1920, 1080]]
   },
 
@@ -22,8 +23,6 @@
     { "name": "saturation", "params": { "saturation": 1.5 } },
     { "name": "color_temperature", "params": { "adjustment": 40 } },
     { "name": "color_twist", "params": { "brightness": 1.5, "contrast": 1.2, "hue": 90, "saturation": 1.5 } },
-    { "name": "color_jitter", "params": { "brightness": 1.5, "contrast": 1.2, "hue": 90, "saturation": 1.5 } },
-    { "name": "histogram_equalize" },
     { "name": "color_cast", "params": { "r": 128, "g": 64, "b": 32, "alpha": 0.5 } },
     { "name": "lut" },
 
@@ -39,7 +38,7 @@
     { "name": "jitter", "params": { "kernel_size": 3, "seed": 0 } },
     { "name": "gridmask", "params": { "tile_width": 40, "grid_ratio": 0.6 } },
     { "name": "spatter", "params": { "r": 65, "g": 42, "b": 20 } },
-    { "name": "rain", "batch_sizes": [1, 8], "image_sizes": [[224, 224], [640, 640], [1280, 720]], "params": { "rain_percentage": 0.03, "rain_height": 15, "alpha": 0.5 } },
+    { "name": "rain", "batch_sizes": [1, 8], "image_sizes": [[224, 224], [640, 640], [1280, 720], [1920, 1080]], "params": { "rain_percentage": 0.03, "rain_height": 15, "alpha": 0.5 } },
     { "name": "pixelate", "params": { "pixelation_percentage": 87.5 } },
     { "name": "glitch", "params": { "r_x": 8, "r_y": 8, "b_x": -8, "b_y": -8 } },
     { "name": "erase" },
@@ -47,7 +46,7 @@
     { "name": "coarse_dropout", "params": { "max_boxes": 2 } },
     { "name": "grid_dropout", "params": { "boxes": 4, "hole_w": 20, "hole_h": 20 } },
     { "name": "random_erase" },
-    { "name": "ricap", "batch_sizes": [8] },
+    { "name": "ricap", "batch_sizes": [8, 64] },
     { "name": "water", "params": { "amplitude_x": 2.0, "amplitude_y": 5.0, "frequency_x": 5.8, "frequency_y": 1.2, "phase_x": 10.0, "phase_y": 15.0 } },
 
     { "name": "gaussian_blur", "params": { "kernel_size": 5, "std_dev": 1.5 } },
@@ -55,6 +54,9 @@
     { "name": "median_filter", "params": { "kernel_size": 5 } },
     { "name": "emboss", "params": { "kernel_size": 3, "strength": 1.0 } },
     { "name": "sobel_filter", "layouts": ["PLN1"], "params": { "sobel_type": 0, "kernel_size": 3 } },
+
+    { "name": "erode", "params": { "kernel_size": 3 } },
+    { "name": "dilate", "params": { "kernel_size": 3 } },
 
     { "name": "bitwise_not" },
     { "name": "bitwise_and" },
@@ -100,19 +102,11 @@
     { "name": "warp_affine", "params": { "angle": 30.0, "interpolation": "BILINEAR" } },
     { "name": "warp_perspective", "params": { "angle": 30.0, "interpolation": "BILINEAR" } },
     { "name": "remap", "params": { "interpolation": "BILINEAR" } },
-    { "name": "lens_correction" },
     { "name": "crop", "dst_sizes": [[112, 112], [160, 160]] },
     { "name": "crop_mirror_normalize", "dst_sizes": [[112, 112], [160, 160]], "params": { "offset": 0.0, "multiplier": 1.0, "mirror": 1 } },
     { "name": "resize_crop_mirror", "dst_sizes": [[224, 224], [384, 384]], "params": { "interpolation": "BILINEAR", "mirror": 1 } },
     { "name": "resize_mirror_normalize", "dst_sizes": [[224, 224], [384, 384]], "params": { "interpolation": "BILINEAR", "mean": 0.0, "std_dev": 1.0, "mirror": 1 } },
-    {
-      "name": "resize",
-      "dst_sizes": [[224, 224], [256, 256], [384, 384]],
-      "param_sets": [
-        { "interpolation": "BILINEAR" },
-        { "interpolation": "NEAREST_NEIGHBOR" },
-        { "interpolation": "BICUBIC" }
-      ]
-    }
+    { "name": "resize", "dst_sizes": [[224, 224], [256, 256], [384, 384]], "param_sets": [{ "interpolation": "BILINEAR" }, { "interpolation": "NEAREST_NEIGHBOR" }] },
+    { "name": "resize", "batch_sizes": [8, 64], "dst_sizes": [[224, 224], [256, 256], [384, 384]], "params": { "interpolation": "BICUBIC" } }
   ]
 }

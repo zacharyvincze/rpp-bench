@@ -36,7 +36,9 @@ Point at a specific RPP with `-DROCM_PATH=/opt/rocm-x.y.z` or `-Drpp_DIR=/path/t
 ./build/rpp_bench --config=config/example.json --benchmark_out=my_run.json
 ```
 
-Configs ship in [config/](config/); see [config/README.md](config/README.md) for what each one covers and when to use it. Use `--benchmark_filter=<regex>` (standard Google Benchmark substring match; leading `-` inverts) to select cases, and `--progress` for a compact live progress line.
+Use [full_host.json](config/full_host.json) or [full_hip.json](config/full_hip.json) for timed runs on a single backend. [full.json](config/full.json) runs both backends with a fixed iteration count. See the [configuration guide](config/README.md) for all five presets and their timing settings.
+
+Use `--benchmark_filter=<regex>` (standard Google Benchmark substring match; leading `-` inverts) to select cases, and `--progress` for a compact live progress line.
 
 ### CPU affinity on Linux
 

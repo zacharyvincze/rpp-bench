@@ -297,31 +297,10 @@ void run_case(benchmark::State &state, int caseId, const AdapterFactory &factory
         g_case.warmed = true;
     }
 
-    if (cfg.independentRepetitions && cfg.minTimeSec > 0) {
-        // Start the real/CPU timers with one call. The second batch consumes
-        // the remaining budget of one and reports its actual size via Google
-        // Benchmark's supported batch overshoot. No cross-repeat calibration.
-        if (!state.KeepRunningBatch(1))
-            return;
-        const auto start = Clock::now();
+    for (auto _ : state) {
+        (void)_;
         if (!invoke())
             return;
-        benchmark::IterationCount calls = 0;
-        do {
-            if (!invoke())
-                return;
-            ++calls;
-        } while (elapsed(start) < cfg.minTimeSec);
-        const double seconds = elapsed(start);
-        state.KeepRunningBatch(calls);
-        state.KeepRunningBatch(1); // finish timing
-        state.counters["sample_sec"] = seconds;
-    } else {
-        for (auto _ : state) {
-            (void)_;
-            if (!invoke())
-                return;
-        }
     }
     if (cfg.warmupSec > 0) {
         state.counters["warmup_windows"] = g_case.warmupWindows;
@@ -433,9 +412,7 @@ int register_benchmarks(const BenchConfig &cfg, std::vector<std::string> *names)
                                     // Iterations and MinTime are mutually exclusive in
                                     // Google Benchmark; the config parser rejects setting
                                     // both, so at most one branch fires here.
-                                    if (cfg.independentRepetitions && cfg.minTimeSec > 0)
-                                        b->Iterations(2); // first call + variable batch
-                                    else if (cfg.iterations > 0)
+                                    if (cfg.iterations > 0)
                                         b->Iterations(cfg.iterations);
                                     else if (cfg.minTimeSec > 0.0)
                                         b->MinTime(cfg.minTimeSec);

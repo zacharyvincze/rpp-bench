@@ -45,7 +45,6 @@ struct BenchConfig {
     int hipBufferSets = 1;
     double hipPreheatSec = 0.0;
     double warmupSec = 0.0;
-    bool independentRepetitions = false;
     double minTimeSec = 0.0;     // 0 => use Google Benchmark default
     int iterations = 0;          // 0 => unset; fixed iteration count (excludes minTimeSec)
     int repetitions = 0;         // 0 => use Google Benchmark default

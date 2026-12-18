@@ -88,11 +88,8 @@ BenchConfig load_config(const std::string &path) {
         throw std::runtime_error("hip_buffer_sets must be positive");
     cfg.hipPreheatSec = root.value("hip_preheat_sec", 0.0);
     cfg.warmupSec = root.value("warmup_sec", 0.0);
-    cfg.independentRepetitions = root.value("independent_repetitions", false);
     if (cfg.hipPreheatSec < 0 || cfg.warmupSec < 0 || cfg.minTimeSec < 0)
         throw std::runtime_error("timing durations must be nonnegative");
-    if (cfg.independentRepetitions && cfg.minTimeSec <= 0)
-        throw std::runtime_error("independent_repetitions requires positive min_time_sec");
     if (root.contains("warmup_iterations")) {
         cfg.warmupIterations = root.at("warmup_iterations").get<int>();
         if (cfg.warmupIterations < 0)
