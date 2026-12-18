@@ -1,3 +1,7 @@
+/**
+ * @file bench_config.cpp
+ * @brief Parse and validate the benchmark sweep.
+ */
 #include "config/bench_config.hpp"
 
 #include <fstream>
@@ -83,6 +87,10 @@ BenchConfig load_config(const std::string &path) {
         cfg.iterations = root.at("iterations").get<int>();
     if (root.contains("repetitions"))
         cfg.repetitions = root.at("repetitions").get<int>();
+    const auto timing = root.value("timing_mode", "wall");
+    if (timing != "wall" && timing != "diagnostic")
+        throw std::runtime_error("timing_mode must be wall or diagnostic");
+    cfg.diagnosticTiming = timing == "diagnostic";
     cfg.hipBufferSets = root.value("hip_buffer_sets", 1);
     if (cfg.hipBufferSets < 1)
         throw std::runtime_error("hip_buffer_sets must be positive");

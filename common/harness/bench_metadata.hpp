@@ -25,7 +25,7 @@ namespace rppbench {
  * Bump when either changes incompatibly, so tooling that ingests result files
  * can tell old and new layouts apart.
  */
-inline constexpr const char *kResultSchemaVersion = "1";
+inline constexpr const char *kResultSchemaVersion = "2";
 
 /**
  * @brief Record the run metadata as Google Benchmark custom context.

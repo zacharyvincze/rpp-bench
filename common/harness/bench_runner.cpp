@@ -1,3 +1,7 @@
+/**
+ * @file bench_runner.cpp
+ * @brief Register the sweep and measure synchronous RPP call latency.
+ */
 #include "harness/bench_runner.hpp"
 
 #include <benchmark/benchmark.h>
@@ -9,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -51,6 +56,7 @@ struct CaseResources {
     rppHandle_t handle = nullptr;
 #if RPP_BENCH_HIP
     hipStream_t hipStream = nullptr;
+    hipEvent_t startEvent = nullptr, stopEvent = nullptr;
     std::vector<std::vector<void *>> spare;
     size_t next = 0;
 
@@ -102,6 +108,11 @@ struct CaseResources {
             for (auto *ptr : slot)
                 bench_device_free(ptr, true);
         spare.clear();
+        if (startEvent)
+            (void)hipEventDestroy(startEvent);
+        if (stopEvent)
+            (void)hipEventDestroy(stopEvent);
+        startEvent = stopEvent = nullptr;
         if (hipStream) {
             (void)hipStreamDestroy(hipStream);
             hipStream = nullptr;
@@ -164,6 +175,10 @@ struct CaseResources {
                     return;
                 }
                 stream = hipStream;
+                if (cfg.diagnosticTiming &&
+                    (hipEventCreate(&startEvent) != hipSuccess ||
+                     hipEventCreate(&stopEvent) != hipSuccess))
+                    throw std::runtime_error("HIP timing event creation failed");
             }
 #endif
             if (rppCreate(&handle, ctx.batch, 0, stream, ctx.backend) != rppStatusSuccess) {
@@ -196,18 +211,26 @@ double elapsed(Clock::time_point start) {
     return std::chrono::duration<double>(Clock::now() - start).count();
 }
 
-/**
- * @brief One invocation of the op: refresh ROI, launch, and (on HIP) synchronize.
- *
- * On HIP it synchronizes so the kernel has actually finished. Shared verbatim by
- * the warmup and timed loops so warmup exercises exactly what is measured.
- * @param ctx The fully-resolved sweep point.
- * @param srcs Source buffers.
- * @param dsts Destination buffers.
- * @return An error string on failure, empty on success.
- */
+/** @brief Accumulated nanoseconds for one repetition or warmup window. */
+struct Timing {
+    double wall = 0;
+    double api = 0;
+    double sync = 0;
+    double gpu = 0;
+    double cpu = 0;
+};
+
+/** @brief CPU consumption across all process threads, including HOST workers. */
+double process_cpu_ns() {
+    timespec ts{};
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0)
+        return -1;
+    return ts.tv_sec * 1e9 + ts.tv_nsec;
+}
+
+/** @brief Restore inputs outside the timer and accumulate one synchronous call. */
 std::string run_one(const BenchContext &ctx, std::vector<TensorBuffer> &srcs,
-                    std::vector<TensorBuffer> &dsts) {
+                    std::vector<TensorBuffer> &dsts, bool diagnostic, Timing &times) {
     // Some ops convert the ROI in place; refresh it each call so repeated
     // invocations don't accumulate and drive indices out of bounds.
     for (auto &s : srcs)
@@ -217,17 +240,44 @@ std::string run_one(const BenchContext &ctx, std::vector<TensorBuffer> &srcs,
 #if RPP_BENCH_HIP
     if (!g_case.spare.empty())
         g_case.rotate();
+    if (ctx.isHip && diagnostic &&
+        hipEventRecord(g_case.startEvent, g_case.hipStream) != hipSuccess)
+        return "HIP start event failed";
 #endif
+    const bool measureCpu = diagnostic && !ctx.isHip;
+    const double cpuStart = measureCpu ? process_cpu_ns() : 0;
+    const auto start = Clock::now();
     RppStatus st = g_case.adapter->run(ctx, srcs, dsts, g_case.handle);
 #if RPP_BENCH_HIP
     if (ctx.isHip) {
-        // The rppt_* launch is async; a kernel fault surfaces here. Capture it
-        // so a single failure doesn't spam thousands of launches.
-        hipError_t he = hipStreamSynchronize(g_case.hipStream);
-        if (he != hipSuccess)
-            return std::string("HIP kernel fault: ") + hipGetErrorString(he);
-    }
+        const auto returned = diagnostic ? Clock::now() : start;
+        const auto recorded =
+            diagnostic ? hipEventRecord(g_case.stopEvent, g_case.hipStream) : hipSuccess;
+        const auto synced = hipStreamSynchronize(g_case.hipStream);
+        const auto end = Clock::now();
+        times.wall += std::chrono::duration<double, std::nano>(end - start).count();
+        if (synced != hipSuccess)
+            return std::string("HIP kernel fault: ") + hipGetErrorString(synced);
+        if (diagnostic) {
+            float ms = 0;
+            if (recorded != hipSuccess ||
+                hipEventElapsedTime(&ms, g_case.startEvent, g_case.stopEvent) != hipSuccess)
+                return "HIP event timing failed";
+            times.gpu += ms * 1e6;
+            times.api += std::chrono::duration<double, std::nano>(returned - start).count();
+            times.sync += std::chrono::duration<double, std::nano>(end - returned).count();
+        }
+    } else
 #endif
+    {
+        times.wall += elapsed(start) * 1e9;
+        if (measureCpu) {
+            const double cpuEnd = process_cpu_ns();
+            if (cpuStart < 0 || cpuEnd < 0)
+                return "process CPU clock unavailable";
+            times.cpu += cpuEnd - cpuStart;
+        }
+    }
     if (st != RPP_SUCCESS)
         return "rppt call returned status " + std::to_string(st);
     return {};
@@ -253,8 +303,9 @@ void run_case(benchmark::State &state, int caseId, const AdapterFactory &factory
     std::vector<TensorBuffer> &srcs = g_case.srcs;
     std::vector<TensorBuffer> &dsts = g_case.dsts;
 
+    Timing times;
     auto invoke = [&]() {
-        auto error = run_one(ctx, srcs, dsts);
+        auto error = run_one(ctx, srcs, dsts, cfg.diagnosticTiming, times);
         if (!error.empty())
             state.SkipWithError(error);
         return error.empty();
@@ -280,13 +331,14 @@ void run_case(benchmark::State &state, int caseId, const AdapterFactory &factory
             int windows = 0;
             while (!stable && windows < 6) {
                 const auto start = Clock::now();
+                times = {};
                 int calls = 0;
                 do {
                     if (!invoke())
                         return;
                     ++calls;
                 } while (elapsed(start) < cfg.warmupSec / 2);
-                const double latency = elapsed(start) / calls;
+                const double latency = times.wall / calls;
                 stable = std::abs(latency - previous) <= previous * 0.02;
                 previous = latency;
                 ++windows;
@@ -297,10 +349,23 @@ void run_case(benchmark::State &state, int caseId, const AdapterFactory &factory
         g_case.warmed = true;
     }
 
+    times = {};
     for (auto _ : state) {
         (void)_;
+        const double before = times.wall;
         if (!invoke())
             return;
+        state.SetIterationTime((times.wall - before) * 1e-9);
+    }
+    if (cfg.diagnosticTiming) {
+        const double count = static_cast<double>(state.iterations());
+        state.counters["api_time_ns"] = (ctx.isHip ? times.api : times.wall) / count;
+        if (ctx.isHip) {
+            state.counters["gpu_time_ns"] = times.gpu / count;
+            state.counters["sync_time_ns"] = times.sync / count;
+        } else {
+            state.counters["process_cpu_time_ns"] = times.cpu / count;
+        }
     }
     if (cfg.warmupSec > 0) {
         state.counters["warmup_windows"] = g_case.warmupWindows;
@@ -408,7 +473,7 @@ int register_benchmarks(const BenchConfig &cfg, std::vector<std::string> *names)
                                         [caseId, factory, ctx, &cfg](benchmark::State &st) {
                                             run_case(st, caseId, factory, ctx, cfg);
                                         });
-                                    b->UseRealTime();
+                                    b->UseManualTime();
                                     // Iterations and MinTime are mutually exclusive in
                                     // Google Benchmark; the config parser rejects setting
                                     // both, so at most one branch fires here.

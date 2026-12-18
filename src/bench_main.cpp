@@ -137,6 +137,9 @@ int main(int argc, char **argv) {
         return 2;
     }
     add_run_metadata(configPath, commandLine);
+    benchmark::AddCustomContext("timing_mode", cfg.diagnosticTiming ? "diagnostic" : "wall");
+    benchmark::AddCustomContext("timing_method", "manual_wall");
+    benchmark::AddCustomContext("roi_setup_timed", "false");
     if (!resultsPath.empty())
         std::fprintf(stderr, "rpp_bench: writing results to %s\n", resultsPath.c_str());
     if (!progressMode.empty()) {
