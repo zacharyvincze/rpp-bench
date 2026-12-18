@@ -34,6 +34,6 @@ Use a new output directory. Five fresh processes run by default. Each trial retr
 
 ## Optional HIP diagnostics
 
-Set `hip_event_timing` to true to collect `hip_event_ns`, the mean device event interval around each adapter invocation on the handle stream. Dispatch gaps and transfers may contribute. Event recording and retrieval add overhead to wall time, so keep diagnostic runs separate. Set `hip_buffer_sets` to an integer above one to rotate input and output allocations each call. Choose enough sets to exceed the cache for the region actually touched and check available VRAM before running large cases. The default is a single set with event timing disabled.
+The harness measures elapsed wall time on the CPU, including HIP dispatch and stream synchronization on every call. Set `hip_buffer_sets` to an integer above one to rotate input and output allocations each call. Choose enough sets to exceed the cache for the region actually touched and check available VRAM before running large cases. The default is a single set.
 
 The image counters include output pixels per second and total input allocation bytes. Legacy `bytes_per_second` still uses the first padded source tensor.

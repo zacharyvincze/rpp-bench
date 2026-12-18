@@ -51,16 +51,11 @@ struct CaseResources {
     rppHandle_t handle = nullptr;
 #if RPP_BENCH_HIP
     hipStream_t hipStream = nullptr;
-    hipEvent_t begin = nullptr, end = nullptr;
-    double eventMs = 0;
     std::vector<std::vector<void *>> spare;
     size_t next = 0;
 
     /** @brief Allocate independent data buffers while sharing descriptors and parameters. */
-    void prepareDiagnostics(const BenchConfig &cfg) {
-        if (cfg.hipEventTiming &&
-            (hipEventCreate(&begin) != hipSuccess || hipEventCreate(&end) != hipSuccess))
-            throw std::runtime_error("HIP event creation failed");
+    void prepareBufferSets(const BenchConfig &cfg) {
         next = 0;
         for (int i = 1; i < cfg.hipBufferSets; ++i) {
             auto &slot = spare.emplace_back();
@@ -107,11 +102,6 @@ struct CaseResources {
             for (auto *ptr : slot)
                 bench_device_free(ptr, true);
         spare.clear();
-        if (begin)
-            (void)hipEventDestroy(begin);
-        if (end)
-            (void)hipEventDestroy(end);
-        begin = end = nullptr;
         if (hipStream) {
             (void)hipStreamDestroy(hipStream);
             hipStream = nullptr;
@@ -185,7 +175,7 @@ struct CaseResources {
             ready = true;
 #if RPP_BENCH_HIP
             if (ctx.isHip)
-                prepareDiagnostics(cfg);
+                prepareBufferSets(cfg);
 #endif
         } catch (const std::exception &e) {
             failed = true;
@@ -227,25 +217,15 @@ std::string run_one(const BenchContext &ctx, std::vector<TensorBuffer> &srcs,
 #if RPP_BENCH_HIP
     if (!g_case.spare.empty())
         g_case.rotate();
-    if (g_case.begin && hipEventRecord(g_case.begin, g_case.hipStream) != hipSuccess)
-        return "HIP start event failed";
 #endif
     RppStatus st = g_case.adapter->run(ctx, srcs, dsts, g_case.handle);
 #if RPP_BENCH_HIP
     if (ctx.isHip) {
         // The rppt_* launch is async; a kernel fault surfaces here. Capture it
         // so a single failure doesn't spam thousands of launches.
-        if (g_case.end && hipEventRecord(g_case.end, g_case.hipStream) != hipSuccess)
-            return "HIP stop event failed";
         hipError_t he = hipStreamSynchronize(g_case.hipStream);
         if (he != hipSuccess)
             return std::string("HIP kernel fault: ") + hipGetErrorString(he);
-        if (g_case.end) {
-            float ms = 0;
-            if (hipEventElapsedTime(&ms, g_case.begin, g_case.end) != hipSuccess)
-                return "HIP event timing failed";
-            g_case.eventMs += ms;
-        }
     }
 #endif
     if (st != RPP_SUCCESS)
@@ -317,9 +297,6 @@ void run_case(benchmark::State &state, int caseId, const AdapterFactory &factory
         g_case.warmed = true;
     }
 
-#if RPP_BENCH_HIP
-    g_case.eventMs = 0;
-#endif
     if (cfg.independentRepetitions && cfg.minTimeSec > 0) {
         // Start the real/CPU timers with one call. The second batch consumes
         // the remaining budget of one and reports its actual size via Google
@@ -352,8 +329,6 @@ void run_case(benchmark::State &state, int caseId, const AdapterFactory &factory
     }
 
 #if RPP_BENCH_HIP
-    if (g_case.end)
-        state.counters["hip_event_ns"] = g_case.eventMs * 1e6 / state.iterations();
     if (ctx.isHip)
         state.counters["hip_buffer_sets"] = cfg.hipBufferSets;
 #endif

@@ -42,7 +42,6 @@ struct OpSpec {
 struct BenchConfig {
     std::vector<OpSpec> ops;
     // Optional global knobs applied to every registered benchmark.
-    bool hipEventTiming = false;
     int hipBufferSets = 1;
     double hipPreheatSec = 0.0;
     double warmupSec = 0.0;

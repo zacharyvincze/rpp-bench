@@ -83,7 +83,6 @@ BenchConfig load_config(const std::string &path) {
         cfg.iterations = root.at("iterations").get<int>();
     if (root.contains("repetitions"))
         cfg.repetitions = root.at("repetitions").get<int>();
-    cfg.hipEventTiming = root.value("hip_event_timing", false);
     cfg.hipBufferSets = root.value("hip_buffer_sets", 1);
     if (cfg.hipBufferSets < 1)
         throw std::runtime_error("hip_buffer_sets must be positive");
