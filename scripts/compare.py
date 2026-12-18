@@ -12,7 +12,8 @@ repetitions, else the median of the per-repetition real_time values. The
 comparison metric is speedup = baseline_time / candidate_time (> 1 means the
 candidate is faster). Groups (overall, per backend/dtype/layout/batch/size/op)
 are summarised with the geometric mean of their cases' speedups, the right
-average for ratios.
+average for ratios. The selected case also shows per-metric medians when either
+run includes backend diagnostics.
 
 Usage:
     uv run scripts/compare.py baseline.json candidate.json -o compare.html
@@ -39,6 +40,7 @@ GROUP_KEYS = ["backend", "dtype", "layout", "batch", "size"]
 # Context keys shown side by side in the run-metadata panel, in display order.
 META_KEYS = [
     "date", "host_name", "gpu_name", "gpu_arch", "gpu_perf_level", "cpu_model",
+    "rpp_bench_schema", "timing_method", "timing_mode", "roi_setup_timed",
     "cpu_affinity_policy", "cpu_affinity",
     "rpp_version", "rpp_backend", "rpp_library", "rocm_version", "hip_runtime_version",
     "rpp_bench_commit", "config_path", "config_hash", "library_build_type", "command_line",
@@ -53,6 +55,10 @@ WARN_KEYS = {
     "library_build_type": "different benchmark library build types",
     "gpu_perf_level": "different GPU clock policies",
 }
+
+# Diagnostic counters are always ns, independent of the reporter time unit.
+TIMINGS = {"api_time_ns": "API", "sync_time_ns": "Sync tail",
+           "gpu_time_ns": "GPU stream", "process_cpu_time_ns": "Process CPU"}
 
 TIME_SCALE = {"ns": 1.0, "us": 1e3, "ms": 1e6, "s": 1e9}
 
@@ -116,7 +122,8 @@ def load_results(path):
     except json.JSONDecodeError:
         data = _salvage(text, path)
 
-    raw = defaultdict(lambda: {"times": [], "median": None, "cv": None})
+    raw = defaultdict(lambda: {"times": [], "median": None, "cv": None,
+                               "samples": defaultdict(list), "diagnostics": {}})
     for b in data.get("benchmarks", []):
         if b.get("error_occurred"):
             continue
@@ -127,10 +134,14 @@ def load_results(path):
             agg = b.get("aggregate_name")
             if agg == "median":
                 entry["median"] = b["real_time"] * scale
+                entry["diagnostics"] = {k: b[k] for k in TIMINGS if k in b}
             elif agg == "cv":
                 entry["cv"] = b["real_time"]  # a fraction, despite "percentage" unit
         elif "real_time" in b:
             entry["times"].append(b["real_time"] * scale)
+            for k in TIMINGS:
+                if k in b:
+                    entry["samples"][k].append(b[k])
 
     cases = {}
     for run_name, e in raw.items():
@@ -141,8 +152,11 @@ def load_results(path):
         cv = e["cv"]
         if cv is None and len(e["times"]) > 1:
             cv = statistics.stdev(e["times"]) / statistics.mean(e["times"])
+        for k, samples in e["samples"].items():
+            e["diagnostics"].setdefault(k, statistics.median(samples))
         fields = parse_name(run_name)
         cases[case_key(fields)] = {"fields": fields, "time": t, "cv": cv,
+                                   "diagnostics": e["diagnostics"],
                                    "reps": max(1, len(e["times"]))}
     return data.get("context", {}), cases
 
@@ -454,6 +468,13 @@ input{min-width:340px}
 #cases th{cursor:pointer;user-select:none;position:sticky;top:0;background:var(--surface)}
 #cases th.sorted::after{content:" ↕";color:var(--ink)}
 #cases td{font-size:12.5px}
+#cases button{background:none;border:0;color:#8bc0ff;cursor:pointer;font:inherit;padding:0}
+#cases tr.selected{background:#203048}
+#timings{margin-bottom:14px}
+#case-name{overflow-wrap:anywhere;font-size:12px}
+#timings td:nth-child(2),#timings td:nth-child(4){width:35%}
+#timings i{display:block;height:9px;background:#aba5ff;border-radius:2px}
+#timings td:nth-child(4) i{background:#4fcdb6}
 .scroll{max-height:640px;overflow:auto}
 #tip{position:fixed;pointer-events:none;background:#2a2a2a;color:var(--ink);border:1px solid var(--border);
 border-radius:6px;padding:6px 9px;font-size:12px;white-space:pre;box-shadow:0 4px 14px rgba(0,0,0,.5);display:none;z-index:9}
@@ -477,6 +498,21 @@ const fmtCv=c=>c==null?'—':(c*100).toFixed(1)+'%';
 const tbody=document.querySelector('#cases tbody'),q=document.getElementById('q'),st=document.getElementById('st'),cnt=document.getElementById('cnt');
 let sortCol=10,sortDir=1;
 function cls(s){return s>1+THR?['up','▲']:s<1/(1+THR)?['down','▼']:['flat','●'];}
+function showTimings(r){
+  document.getElementById('case-name').textContent=r?r[13]:'No matching case';
+  const body=document.querySelector('#timings tbody');
+  if(!r){body.innerHTML='';return;}
+  const values=[['Total wall',r[8],r[9]]];
+  for(const [key,label] of Object.entries(TIMINGS)){
+    const a=r[14][key],b=r[15][key];
+    if(a!=null||b!=null)values.push([label,a,b]);
+  }
+  const max=Math.max(...values.map(([,a,b])=>Math.max(a||0,b||0)));
+  const pair=v=>'<td>'+(v==null?'':'<i style="width:'+100*v/max+'%"></i>')+
+    '</td><td class="num">'+(v==null?'—':fmtT(v))+'</td>';
+  body.innerHTML=values.map(([label,a,b])=>'<tr><td>'+label+'</td>'+pair(a)+pair(b)+
+    '<td class="num">'+(a>0&&b>0?(a/b).toFixed(3)+'×':'—')+'</td></tr>').join('');
+}
 function render(){
   let re=null;try{re=q.value?new RegExp(q.value,'i'):null}catch(e){re=null}
   const want=st.value;
@@ -489,13 +525,27 @@ function render(){
   const out=[];
   for(const r of rows.slice(0,2000)){
     const [c,g]=cls(r[10]);
-    out.push('<tr>'+KEYS.map((k,i)=>'<td'+(i>3?' class="dim"':'')+'>'+(r[i]||'')+'</td>').join('')
+    const cells=KEYS.map((k,i)=>{
+      const v=r[i].replaceAll('&','&amp;').replaceAll('<','&lt;');
+      return '<td'+(i>3?' class="dim"':'')+'>'+(i?v:'<button>'+v+'</button>')+'</td>';
+    });
+    out.push('<tr>'+cells.join('')
       +'<td class="num dim">'+fmtT(r[8])+'</td><td class="num dim">'+fmtT(r[9])+'</td>'
       +'<td class="num"><span class="g '+c+'">'+g+'</span> '+r[10].toFixed(3)+'×</td>'
       +'<td class="num dim">'+fmtCv(r[11])+'</td><td class="num dim">'+fmtCv(r[12])+'</td></tr>');
   }
   if(rows.length>2000)out.push('<tr><td colspan="13" class="dim">… '+(rows.length-2000)+' more — refine the filter</td></tr>');
   tbody.innerHTML=out.join('');
+  function select(index){
+    tbody.querySelector('.selected')?.classList.remove('selected');
+    if(rows[index])tbody.rows[index].classList.add('selected');
+    showTimings(rows[index]);
+  }
+  tbody.onclick=e=>{
+    const tr=e.target.closest('tr');
+    if(tr&&rows[tr.sectionRowIndex])select(tr.sectionRowIndex);
+  };
+  select(0);
 }
 document.querySelectorAll('#cases th').forEach((th,i)=>th.addEventListener('click',()=>{
   sortDir=(sortCol===i)?-sortDir:1;sortCol=i;
@@ -526,6 +576,10 @@ def build_html(args, ctx_b, ctx_n, base, new):
     label_n = args.new_label or Path(args.candidate).stem
 
     warnings = []
+    if any(ctx_b.get(k) != ctx_n.get(k) for k in
+           ("rpp_bench_schema", "timing_method", "timing_mode", "roi_setup_timed")):
+        warnings.append("Timing settings or schema differ. ROI preparation and instrumentation "
+                        "can change total latency. Rebaseline before interpreting speedups.")
     for k, why in WARN_KEYS.items():
         if k in ctx_b and k in ctx_n and ctx_b[k] != ctx_n[k]:
             warnings.append(f"{why} ({esc(ctx_b[k])} vs {esc(ctx_n[k])})")
@@ -564,8 +618,10 @@ def build_html(args, ctx_b, ctx_n, base, new):
 </div>"""
 
     cases_json = json.dumps([
-        [r["fields"][k] for k in NAME_KEYS] + [r["base"], r["new"], r["speedup"], r["cv_b"], r["cv_n"], r["key"]]
-        for r in rows], separators=(",", ":"))
+        [r["fields"][k] for k in NAME_KEYS] + [
+            r["base"], r["new"], r["speedup"], r["cv_b"], r["cv_n"], r["key"],
+            base[r["key"]]["diagnostics"], new[r["key"]]["diagnostics"]]
+        for r in rows], separators=(",", ":")).replace("<", r"\u003c")
 
     panels = "".join(group_panel(k, rows, thr) for k in GROUP_KEYS
                      if len({r["fields"][k] for r in rows}) > 0)
@@ -605,9 +661,15 @@ def build_html(args, ctx_b, ctx_n, base, new):
 <div class="controls"><input id="q" placeholder="regex over the case name, e.g. backend:HIP/dtype:F32">
 <select id="st"><option value="">all verdicts</option><option value="down">▼ slower</option>
 <option value="up">▲ faster</option><option value="flat">● unchanged</option></select><span id="cnt" class="dim small"></span></div>
+<h3>Median time per call · select a case below</h3>
+<div id="case-name"></div>
+<p class="dim small">Bars share one scale per case. GPU stream and process CPU can overlap wall time.
+Missing measurements appear as —. Verdicts use total wall time.</p>
+<table id="timings"><thead><tr><th>Metric</th><th colspan="2">Baseline</th>
+<th colspan="2">Candidate</th><th class="num">Ratio B/C</th></tr></thead><tbody></tbody></table>
 <div class="scroll"><table id="cases"><thead><tr>
 <th>op</th><th>backend</th><th>dtype</th><th>layout</th><th>batch</th><th>size</th><th>dst</th><th>params</th>
-<th class="num">baseline</th><th class="num">candidate</th><th class="num sorted">speedup</th>
+<th class="num">wall base</th><th class="num">wall cand</th><th class="num sorted">speedup</th>
 <th class="num">CV base</th><th class="num">CV cand</th></tr></thead><tbody></tbody></table></div>
 {unmatched}
 </div>
@@ -616,7 +678,7 @@ def build_html(args, ctx_b, ctx_n, base, new):
 <div class="card">{meta_panel(ctx_b, ctx_n)}</div>
 </main>
 <div id="tip"></div>
-<script>const THR={thr};const CASES={cases_json};{JS}</script>
+<script>const THR={thr};const TIMINGS={json.dumps(TIMINGS)};const CASES={cases_json};{JS}</script>
 </body></html>
 """
 
