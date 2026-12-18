@@ -37,11 +37,13 @@ Both modes restore the region of interest (ROI) before starting the timer becaus
 | JSON field | Backend | Meaning per call |
 |---|---|---|
 | `real_time` | Both modes, both backends | Total elapsed wall time from adapter invocation through return on HOST or stream synchronization on HIP. Units follow `time_unit`. |
-| `api_time_ns` | Diagnostic, both backends | Wall time until the adapter returns, including any blocking inside RPP. Equals total wall time on HOST. |
-| `sync_time_ns` | Diagnostic, HIP | Time from API return through stream synchronization, including submission of the stop event. This is the remaining host wait and bookkeeping. |
+| `api_time_ns` | Both modes, both backends | Wall time until the adapter returns, including any blocking inside RPP. Equals total wall time on HOST. |
+| `sync_time_ns` | Both modes, HIP only | Elapsed time from API return through stream synchronization. Includes stop event submission in diagnostic mode. HOST omits this field. |
 | `gpu_time_ns` | Diagnostic, HIP | Elapsed time between events on the RPP stream. Can include copies, multiple kernels and idle gaps while the host submits work. Use a profiler for individual kernel durations. |
 | `process_cpu_time_ns` | Diagnostic, HOST | CPU time consumed by all process threads around the call, including workers and clock sampling overhead. Parallel execution can make this larger than wall time. |
 | `cpu_time` | Both modes, both backends | Google Benchmark's own thread CPU measurement over the loop. It includes harness overhead and may include active waiting on HIP. |
+
+Default HIP timing takes one extra host clock reading at API return and records no HIP events. GPU work can start before the API returns, so the sync tail alone cannot measure kernel duration.
 
 Each repetition reports a mean per call. On HIP, API time plus the sync tail equals total wall time for that repetition. GPU stream time overlaps these intervals, so adding it would double count work. Independent medians across repetitions can differ from the sum of the component medians.
 

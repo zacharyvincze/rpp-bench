@@ -250,7 +250,7 @@ std::string run_one(const BenchContext &ctx, std::vector<TensorBuffer> &srcs,
     RppStatus st = g_case.adapter->run(ctx, srcs, dsts, g_case.handle);
 #if RPP_BENCH_HIP
     if (ctx.isHip) {
-        const auto returned = diagnostic ? Clock::now() : start;
+        const auto returned = Clock::now();
         const auto recorded =
             diagnostic ? hipEventRecord(g_case.stopEvent, g_case.hipStream) : hipSuccess;
         const auto synced = hipStreamSynchronize(g_case.hipStream);
@@ -264,9 +264,9 @@ std::string run_one(const BenchContext &ctx, std::vector<TensorBuffer> &srcs,
                 hipEventElapsedTime(&ms, g_case.startEvent, g_case.stopEvent) != hipSuccess)
                 return "HIP event timing failed";
             times.gpu += ms * 1e6;
-            times.api += std::chrono::duration<double, std::nano>(returned - start).count();
-            times.sync += std::chrono::duration<double, std::nano>(end - returned).count();
         }
+        times.api += std::chrono::duration<double, std::nano>(returned - start).count();
+        times.sync += std::chrono::duration<double, std::nano>(end - returned).count();
     } else
 #endif
     {
@@ -357,15 +357,14 @@ void run_case(benchmark::State &state, int caseId, const AdapterFactory &factory
             return;
         state.SetIterationTime((times.wall - before) * 1e-9);
     }
-    if (cfg.diagnosticTiming) {
-        const double count = static_cast<double>(state.iterations());
-        state.counters["api_time_ns"] = (ctx.isHip ? times.api : times.wall) / count;
-        if (ctx.isHip) {
+    const double count = static_cast<double>(state.iterations());
+    state.counters["api_time_ns"] = (ctx.isHip ? times.api : times.wall) / count;
+    if (ctx.isHip) {
+        state.counters["sync_time_ns"] = times.sync / count;
+        if (cfg.diagnosticTiming)
             state.counters["gpu_time_ns"] = times.gpu / count;
-            state.counters["sync_time_ns"] = times.sync / count;
-        } else {
-            state.counters["process_cpu_time_ns"] = times.cpu / count;
-        }
+    } else if (cfg.diagnosticTiming) {
+        state.counters["process_cpu_time_ns"] = times.cpu / count;
     }
     if (cfg.warmupSec > 0) {
         state.counters["warmup_windows"] = g_case.warmupWindows;
